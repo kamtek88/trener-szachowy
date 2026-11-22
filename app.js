@@ -1,7 +1,7 @@
 /* Trener szachowy – aplikacja (mobile-first). Wymaga chess.js 0.10.3 i data.js. */
 (function(){
 "use strict";
-const APP_VERSION = "20261121105500";
+const APP_VERSION = "20261122084500";
 const D = window.DATA;
 const $ = (s, el=document) => el.querySelector(s);
 const app = $("#app");
@@ -71,7 +71,9 @@ function allExercises(){ const own = new Set(D.exercises.map(e => e.id)); return
 function exById(id){ return allExercises().find(e => e.id === id); }
 function isMis(id){ return !!(S.mis && S.mis[id]); }
 function activeExercises(){ return allExercises().filter(e => !isMis(e.id)); }
-function exStatus(id){ const r = S.ex[id]; if (!r) return "new"; if (r.first === true) return "ok"; if (r.solved) return "fix"; return "fail"; }
+const MASTER_N = 3;   // tyle poprawnych rozwiązań (najlepszy ruch od razu) przenosi ćwiczenie z błędem do rozwiązanych
+function exStatus(id){ const r = S.ex[id]; if (!r) return "new"; if (r.first === true) return "ok"; if ((r.clean || 0) >= MASTER_N) return "mst"; if (r.solved) return "fix"; return "fail"; }
+function exDone(id){ const s = exStatus(id); return s === "ok" || s === "mst"; }
 
 /* ---------------- engine (Stockfish 10, asm.js, w Web Workerze) ---------------- */
 function makeEngine(isMain){ return {
@@ -460,7 +462,7 @@ function activeStepExercises(){ const set = new Set(); ["open","mid","end"].forE
 function nextExercises(n){
   const all = activeExercises();
   const boost = activeStepExercises();
-  const score = e => ({ new:0, fail:1, fix:2, ok:3 })[exStatus(e.id)] - (boost.has(e.id) ? 1.5 : 0);
+  const score = e => ({ new:0, fail:1, fix:2, ok:3, mst:3 })[exStatus(e.id)] - (boost.has(e.id) ? 1.5 : 0);
   return all.slice().sort((a,b) => score(a) - score(b) || (S.ex[a.id]?.ts||0) - (S.ex[b.id]?.ts||0)).slice(0,n);
 }
 function heroStats(){
@@ -485,7 +487,7 @@ function heroStats(){
 function viewStart(){
   setTab("start"); $("#ttl").textContent = "Trener szachowy";
   const B = D.baseline; const HS = heroStats(); const all = activeExercises();
-  const done = all.filter(e => ["ok","fix"].includes(exStatus(e.id))).length;
+  const done = all.filter(e => ["ok","fix","mst"].includes(exStatus(e.id))).length;
   const nl = D.notation.filter(l => S.nota[l.id]).length;
   const nextL = D.notation.find(l => !S.nota[l.id]);
   const today = nextExercises(3);
@@ -534,9 +536,11 @@ function viewStart(){
 function bindGo(root){ root.querySelectorAll("[data-go]").forEach(b => b.addEventListener("click", () => go(b.dataset.go))); }
 function exItem(e){
   const mis = isMis(e.id); const st = mis ? "mis" : exStatus(e.id); const b = document.createElement("button"); b.className = "item" + (mis ? " misitem" : "");
-  const icon = { new:(e.c==="w"?"♔":"♚"), ok:"✓", fix:"↻", fail:"✗", mis:"⊘" }[st];
-  const solvedOnce = st === "ok" || st === "fix";
-  b.innerHTML = `<span class="badge ${st==="new"?"":st}" style="${st==="new"?"font-family:'Noto Sans Symbols 2';font-size:22px":""}">${icon}</span><span class="t"><b>${solvedOnce ? esc(e.theme) : PH[e.ph] + " · ruch " + e.mv}</b><span>${e.c==="w"?"Białe":"Czarne"} vs ${esc(e.opp)} (${e.oe}) · ${fmtDate(e.date)}${e.auto?' · <span class="pill new">nowe</span>':""}${mis?' · <span class="pill">misclick</span>':""}${S.flags && S.flags[e.id]?' · <span class="pill fix">⚑ zgłoszone</span>':""}</span></span><span class="chev">›</span>`;
+  const icon = { new:(e.c==="w"?"♔":"♚"), ok:"✓", mst:"✓", fix:"↻", fail:"✗", mis:"⊘" }[st];
+  const solvedOnce = st === "ok" || st === "fix" || st === "mst";
+  const cl = (S.ex[e.id] && S.ex[e.id].clean) || 0;
+  const prog = (st === "fix" || st === "fail") ? ' · <span class="pill fix">poprawnie ' + cl + "/" + MASTER_N + "</span>" : "";
+  b.innerHTML = `<span class="badge ${st==="new"?"":st==="mst"?"ok":st}" style="${st==="new"?"font-family:'Noto Sans Symbols 2';font-size:22px":""}">${icon}</span><span class="t"><b>${solvedOnce ? esc(e.theme) : PH[e.ph] + " · ruch " + e.mv}</b><span>${e.c==="w"?"Białe":"Czarne"} vs ${esc(e.opp)} (${e.oe}) · ${fmtDate(e.date)}${e.auto?' · <span class="pill new">nowe</span>':""}${prog}${mis?' · <span class="pill">misclick</span>':""}${S.flags && S.flags[e.id]?' · <span class="pill fix">⚑ zgłoszone</span>':""}</span></span><span class="chev">›</span>`;
   b.addEventListener("click", () => go("ex-" + e.id));
   return b;
 }
@@ -550,7 +554,12 @@ function viewPhase(ph, sub){
   setTab(PHTAB[ph]); $("#ttl").textContent = ph === "open" ? "Otwarcia" : PH[ph];
   if (ph === "open" && sub === "moje") return viewMyOpenings();
   if (ph === "open" && sub === "rep") { app.innerHTML = segBar("rep") + repCard(); bindGo(app); return; }
-  const P = D.plan[ph]; const exs0 = allExercises().filter(e => e.ph === ph); const exs = exs0.filter(e => !isMis(e.id)).concat(exs0.filter(e => isMis(e.id)));
+  const P = D.plan[ph]; const exs0 = allExercises().filter(e => e.ph === ph);
+  const byDate = (a,b) => (b.date || "").localeCompare(a.date || "") || b.mv - a.mv;
+  const act = exs0.filter(e => !isMis(e.id) && !exDone(e.id));
+  const exs = act.filter(e => exStatus(e.id) === "new").sort(byDate)
+    .concat(act.filter(e => exStatus(e.id) === "fail"), act.filter(e => exStatus(e.id) === "fix"), exs0.filter(e => isMis(e.id)));
+  const doneL = exs0.filter(e => !isMis(e.id) && exDone(e.id));
   app.innerHTML = (ph === "open" ? segBar("plan") : "") + `
   <div class="card">
     <div class="kicker">Diagnoza z Twoich partii</div>
@@ -567,10 +576,13 @@ function viewPhase(ph, sub){
     <div class="kicker">Ćwiczenia z Twoich partii</div>
     <h2>Zagraj jeszcze raz</h2>
     <p class="muted small" style="margin-top:0">Jeśli któraś pozycja była tylko przypadkowym kliknięciem, otwórz ją i oznacz jako misclick, a wypadnie z treningu. Pokazuję pozycję tuż przed Twoim błędem. Zagraj najlepszy ruch, a potem przeczytaj, dlaczego Twój ruch z partii był słaby.</p>
+    <p class="small muted" style="margin:0 0 10px"><b>♔/♚</b> nowe, jeszcze nieruszane · <b>✗</b> jeszcze nierozwiązane · <b>↻</b> rozwiązane po poprawce: po ${MASTER_N} poprawnych rozwiązaniach (najlepszy ruch od razu) przechodzi do rozwiązanych · <b>✓</b> rozwiązane</p>
     <div class="list" id="exl"></div>
+    ${exs.length ? "" : '<p class="muted small">Wszystko rozwiązane. Nowe ćwiczenia pojawią się po analizie kolejnych partii.</p>'}
+    ${doneL.length ? `<details class="box"><summary>✓ Rozwiązane (${doneL.length})</summary><div class="list" id="exDone" style="padding-bottom:12px"></div></details>` : ""}
   </div>
   ${P.rules ? `<div class="card"><div class="kicker">Zasady</div><h2>Złote zasady końcówek</h2><ul class="clean">${P.rules.map(r=>"<li>"+rich(r)+"</li>").join("")}</ul></div>` : ""}`;
-  const l = $("#exl"); exs.forEach(e => l.appendChild(exItem(e)));
+  const l = $("#exl"); exs.forEach(e => l.appendChild(exItem(e))); const dl = $("#exDone"); if (dl) doneL.forEach(e => dl.appendChild(exItem(e)));
   bindGo(app);
 }
 /* ---------------- grafika: ocena, wyniki, plany, mapa ---------------- */
@@ -752,7 +764,7 @@ function viewExercise(id){
   $("#hintB").addEventListener("click", () => { $("#hintBox").innerHTML = '<div class="verdict mid">💡 ' + rich(e.hint) + "</div>"; });
   $("#giveB").addEventListener("click", () => { record(false, null); board.setEvalHidden(false); reveal(null, null); });
   function record(ok, san){
-    const r = S.ex[e.id] || { tries:0 }; r.tries++; if (r.first === undefined) r.first = ok; if (ok) r.solved = true; r.ts = Date.now(); r.lastSan = san; S.ex[e.id] = r; save();
+    const r = S.ex[e.id] || { tries:0 }; r.tries++; if (r.first === undefined) r.first = ok; if (ok) r.solved = true; if (ok && attempt === 1) r.clean = (r.clean || 0) + 1; r.ts = Date.now(); r.lastSan = san; S.ex[e.id] = r; save();
   }
   async function onMove(m){
     board.interactive = false; attempt++; board.setEvalHidden(false);
@@ -922,7 +934,7 @@ function drillRead(H, ls, finish){
 
 /* ---------------- views: progress ---------------- */
 function phaseStats(){
-  const r = {}; ["open","mid","end"].forEach(ph => { const l = activeExercises().filter(e => e.ph === ph); r[ph] = { n:l.length, ok:l.filter(e => exStatus(e.id)==="ok").length, fix:l.filter(e => exStatus(e.id)==="fix").length, fail:l.filter(e => exStatus(e.id)==="fail").length }; }); return r;
+  const r = {}; ["open","mid","end"].forEach(ph => { const l = activeExercises().filter(e => e.ph === ph); r[ph] = { n:l.length, ok:l.filter(e => exStatus(e.id)==="ok").length, fix:l.filter(e => ["fix","mst"].includes(exStatus(e.id))).length, fail:l.filter(e => exStatus(e.id)==="fail").length }; }); return r;
 }
 function wdlBar(w,d,l){ const n = w+d+l || 1; return `<div class="wdl"><i class="w" style="width:${w/n*100}%"></i><i class="d" style="width:${d/n*100}%"></i><i class="l" style="width:${l/n*100}%"></i></div>`; }
 function pct(o){ const n = o.w + o.d + o.l; return n ? Math.round((o.w + o.d/2) / n * 100) : null; }
@@ -1002,7 +1014,7 @@ function reportText(){
   t += "Punkt wyjścia " + fmtDate(D.analysisDate) + ": rating " + B.ratingNow + ", wygrane " + B.winPct + "%, błędy/partia " + B.blundersPerGame + " (otw. " + B.blundersByPhase.open + ", środek " + B.blundersByPhase.mid + ", końc. " + B.blundersByPhase.end + "), zużyty czas " + B.medianTimeUsed + " s.\n";
   if (L) { t += "Ostatnia aktualizacja: " + L.n + " nowych partii, rating " + L.rating + ", wygrane " + L.winPct + "%" + (L.bpg != null ? ", błędy/partia " + L.bpg + " (otw. " + L.bph.open + ", środek " + L.bph.mid + ", końc. " + L.bph.end + ")" : "") + ", zużyty czas " + L.used + " s.\n"; t += "Otwarcia (W-R-P): " + Object.entries(L.open || {}).map(([k,o]) => k + " " + o.w + "-" + o.d + "-" + o.l).join(", ") + "\n"; }
   t += "Ćwiczenia: " + ["open","mid","end"].map(ph => PH[ph] + " " + ps[ph].ok + " za 1. razem, " + ps[ph].fix + " po poprawce, z " + ps[ph].n).join("; ") + "\n";
-  const fails = allExercises().filter(e => ["fail","fix"].includes(exStatus(e.id))).map(e => e.id + " (" + e.theme + ")"); if (fails.length) t += "Sprawiły trudność: " + fails.join(", ") + "\n";
+  const fails = allExercises().filter(e => ["fail","fix"].includes(exStatus(e.id))).map(e => e.id + " (" + e.theme + ")"); if (fails.length) t += "Sprawiły trudność: " + fails.join(", ") + "\n"; const mst = allExercises().filter(e => exStatus(e.id) === "mst").map(e => e.id + " (" + e.theme + ")"); if (mst.length) t += "Opanowane (" + MASTER_N + " poprawne rozwiązania po wcześniejszym błędzie): " + mst.join(", ") + "\n";
   const mis = allExercises().filter(e => isMis(e.id)).map(e => e.id + " (" + e.my + ")"); const fl = Object.entries(S.flags||{}).map(([id,f]) => { const x = exById(id); return id + (x ? " [" + x.fen + ", zagrano " + x.my + ", najlepszy wg aplikacji " + x.best[0] + "]" : "") + (f.note ? " – uwaga: " + f.note : ""); }); if (fl.length) t += "ZGŁOSZONE BŁĘDY W WYJAŚNIENIACH:\n" + fl.join("\n") + "\n";
   if (mis.length) t += "Oznaczone jako misclick (nie liczyć jako błąd w myśleniu): " + mis.join(", ") + "\n";
   const impl = []; ["open","mid","end"].forEach(ph => D.plan[ph].steps.forEach((st,i) => { (st.metrics || []).forEach(k => { const r = metricEval(k); impl.push(PH[ph] + ": " + st.t + " – " + r.m.l + ": przed " + (r.b != null ? r.m.f(r.b) : "–") + ", teraz " + (r.a ? r.m.f(r.a.v) + " z " + r.a.n + " partii" : "brak danych") + ", cel " + r.m.tgt); }); }));
